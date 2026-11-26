@@ -1,0 +1,37 @@
+server_tokens off;
+
+server {
+    listen 8080;
+    server_name localhost;
+    return 301 https://localhost:8443$request_uri;
+}
+
+server {
+    listen 8443 ssl;
+    server_name localhost;
+
+    ssl_certificate /run/secrets/proxy_certificate;
+    ssl_certificate_key /run/secrets/proxy_private_key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
+
+    modsecurity on;
+    client_max_body_size 10m;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+
+    location /api/ {
+        proxy_pass http://mailserver:8080;
+    }
+
+    location ~ ^/(realms|resources|admin)(/|$) {
+        proxy_pass http://keycloak:8080;
+    }
+
+    location / {
+        proxy_pass http://frontend:8080;
+    }
+}

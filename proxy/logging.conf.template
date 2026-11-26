@@ -1,0 +1,14 @@
+map $http_referer $waf_referer_no_args {
+    "" "-";
+    ~^([^?#]*) $1;
+}
+
+log_format waf_no_args '$realip_remote_addr - $remote_user [$time_local] '
+                       '"$request_method $uri $server_protocol" '
+                       '$status $body_bytes_sent "$waf_referer_no_args" '
+                       '"$http_user_agent" "$http_x_forwarded_for"';
+
+access_log ${ACCESSLOG} waf_no_args;
+access_log ${METRICSLOG} combined;
+
+error_log ${ERRORLOG} ${LOGLEVEL};

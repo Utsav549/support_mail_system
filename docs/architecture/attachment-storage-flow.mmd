@@ -1,0 +1,50 @@
+sequenceDiagram
+    autonumber
+    actor User
+    participant UI as Angular frontend
+    participant WAF as ModSecurity WAF
+    participant API as Spring Boot backend
+    participant DB as PostgreSQL
+    participant S3 as seaweed-s3
+    participant Filer as seaweed-filer
+    participant Master as seaweed-master
+    participant Volume as seaweed-volume
+
+    rect rgb(232, 241, 255)
+        Note over User,Volume: Upload with draft creation, update, or direct send
+        User->>UI: Select image/PDF in the UI
+        UI->>WAF: /api multipart/form-data<br/>JSON data part + attachment parts
+        WAF->>API: Route /api request directly to backend
+        API->>API: Authorize request; validate MIME and<br/>1,000,000-byte per-file limit
+        API->>S3: PutObject with generated object key
+        S3->>Filer: S3-to-filer operation
+        Filer->>Master: Locate/manage volume assignment
+        Master-->>Filer: Volume location
+        Filer->>Volume: Persist attachment bytes
+        Volume-->>Filer: Stored
+        S3-->>API: Object stored
+        API->>DB: Persist filename, size, MIME type,<br/>object key, and mail relationship
+        API-->>WAF: Mail DTO with attachment metadata
+        WAF-->>UI: API response
+    end
+
+    rect rgb(231, 247, 237)
+        Note over User,Volume: Authorized download
+        User->>UI: Download attachment
+        UI->>WAF: GET /api/attachments/{path}/download + Bearer token
+        WAF->>API: Route /api request directly to backend
+        API->>DB: Resolve attachment, mail, sender, and recipients
+        DB-->>API: Authorization metadata
+        alt User is sender or recipient
+            API->>S3: GetObject
+            S3->>Filer: Read object
+            Filer->>Volume: Load bytes
+            Volume-->>API: Attachment bytes through S3/filer
+            API-->>WAF: Original media type and download filename
+            WAF-->>UI: Authorized attachment response
+            UI-->>User: Browser download
+        else User is not related to the mail
+            API-->>WAF: 403 Forbidden
+            WAF-->>UI: 403 Forbidden
+        end
+    end

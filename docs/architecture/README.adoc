@@ -1,0 +1,70 @@
+= Architecture Diagrams
+:toc:
+:toclevels: 2
+:icons: font
+:source-highlighter: highlight.js
+:max-width: 1400px
+
+The three C4/PlantUML files in this directory are the canonical, maintainable architecture sources for the current Docker Compose implementation. The retained SVG and PNG files in `rendered/` are generated from those sources and are included here for the final submission.
+
+== C4 Level 1 – System Context
+
+Canonical source: link:c4-context.puml[c4-context.puml]
+
+image::rendered/c4-context.svg[C4 Level 1 – System Context,align=center,width=100%]
+
+== C4 Level 2 – Container Diagram
+
+Canonical source: link:c4-container.puml[c4-container.puml]
+
+image::rendered/c4-container.svg[C4 Level 2 – Container Diagram,align=center,width=100%]
+
+== C4 Level 3 – Backend Component Diagram
+
+Canonical source: link:c4-component-backend.puml[c4-component-backend.puml]
+
+image::rendered/c4-component-backend.svg[C4 Level 3 – Backend Component Diagram,align=center,width=100%]
+
+== Source and Rendered Files
+
+[cols="2,2,2,4",options="header"]
+|===
+|Canonical source |SVG |PNG |Scope
+
+|link:c4-context.puml[c4-context.puml]
+|link:rendered/c4-context.svg[c4-context.svg]
+|link:rendered/c4-context.png[c4-context.png]
+|C4 Level 1: registered user, external email participant, Secure Mail System, and THM/external mail provider.
+
+|link:c4-container.puml[c4-container.puml]
+|link:rendered/c4-container.svg[c4-container.svg]
+|link:rendered/c4-container.png[c4-container.png]
+|C4 Level 2: all ten Docker Compose services, public edge, direct WAF routing, persistence, storage, and mail-provider integration.
+
+|link:c4-component-backend.puml[c4-component-backend.puml]
+|link:rendered/c4-component-backend.svg[c4-component-backend.svg]
+|link:rendered/c4-component-backend.png[c4-component-backend.png]
+|C4 Level 3: Spring Security, REST controllers, application services, attachment authorization/storage, SMTP/IMAP, OpenAPI, and repositories.
+|===
+
+The diagrams describe checked-in source and configuration. They do not imply Keycloak lifecycle synchronization, malware scanning, production-grade high availability, or successful interoperability testing with every external SMTP/IMAP provider.
+
+== Regenerating C4 Diagrams
+
+No PlantUML renderer is bundled with the application. Rendering requires a PlantUML installation and network access to the C4-PlantUML standard-library URLs referenced by the sources.
+
+.PowerShell
+[source,powershell]
+----
+java -jar C:\path\to\plantuml.jar -tsvg -o rendered docs/architecture/c4-context.puml docs/architecture/c4-container.puml docs/architecture/c4-component-backend.puml
+java -jar C:\path\to\plantuml.jar -tpng -o rendered docs/architecture/c4-context.puml docs/architecture/c4-container.puml docs/architecture/c4-component-backend.puml
+----
+
+.Bash
+[source,bash]
+----
+java -jar /path/to/plantuml.jar -tsvg -o rendered docs/architecture/c4-context.puml docs/architecture/c4-container.puml docs/architecture/c4-component-backend.puml
+java -jar /path/to/plantuml.jar -tpng -o rendered docs/architecture/c4-context.puml docs/architecture/c4-container.puml docs/architecture/c4-component-backend.puml
+----
+
+After rendering, inspect every diagram and confirm that labels, service names, ports, networks, and arrows still agree with `docker-compose.yml`, `proxy/default.conf.template`, `frontend/Caddyfile`, and the backend source before retaining the exports.

@@ -1,0 +1,19 @@
+@startuml
+!includeurl https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_TOP_DOWN()
+title Secure Mail System — C4 Level 1: System Context
+
+Person(registeredUser, "Registered application user", "Uses the authenticated web mail and shared support Inbox.")
+Person_Ext(externalParty, "External email sender/recipient", "Exchanges email with the configured mailbox.")
+
+System(mailSystem, "Secure Mail System", "Secure web mail and support application with OIDC authentication, SMTP/IMAP integration, and attachment storage.")
+System_Ext(mailProvider, "THM / External Mail Provider", "Provides the configured SMTP service and IMAP mailbox.")
+
+Rel_R(registeredUser, mailSystem, "Uses mail application via HTTPS", "HTTPS")
+Rel_D(externalParty, mailProvider, "Sends/receives email", "Email")
+Rel_R(mailSystem, mailProvider, "Sends outgoing email", "SMTP with configured TLS")
+Rel_Neighbor(mailSystem, mailProvider, "Retrieves incoming email", "IMAP with configured TLS")
+
+SHOW_LEGEND()
+@enduml

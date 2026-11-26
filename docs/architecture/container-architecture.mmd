@@ -1,0 +1,41 @@
+flowchart LR
+    browser["Browser"]
+    smtp["External SMTP server"]
+    imap["External IMAP mailbox"]
+
+    subgraph compose["Docker Compose deployment"]
+        nips["nips<br/>Suricata 7 + NFQUEUE<br/>public 8081 / 8443"]
+        waf["waf<br/>Nginx + ModSecurity + OWASP CRS<br/>internal 8080 / 8443"]
+        frontend["frontend<br/>Angular build served by Caddy<br/>internal 8080"]
+        backend["mailserver<br/>Kotlin / Spring Boot API<br/>internal 8080"]
+        keycloak["keycloak<br/>OIDC identity provider<br/>internal 8080"]
+        database[("database<br/>PostgreSQL 18<br/>internal 5432")]
+        master["seaweed-master<br/>internal 9333"]
+        volume[("seaweed-volume<br/>object data")]
+        filer["seaweed-filer<br/>internal 8888"]
+        s3["seaweed-s3<br/>S3 gateway<br/>internal 8333"]
+    end
+
+    browser -->|"HTTP/HTTPS: public"| nips
+    nips -->|"accepted forwarded traffic<br/>nips_waf_transit"| waf
+    waf -->|"/ and SPA assets<br/>frontend_proxy"| frontend
+    waf -->|"/api/*<br/>app_backend"| backend
+    waf -->|"/realms, /resources, /admin<br/>keycloak_net"| keycloak
+    backend -->|"JDBC<br/>database_net"| database
+    backend -->|"JWK retrieval<br/>keycloak_net"| keycloak
+    backend -->|"S3 API<br/>storage_api"| s3
+    s3 -->|"filer API<br/>storage_net"| filer
+    filer -->|"metadata/coordination"| master
+    filer -->|"object placement"| volume
+    volume -->|"registers with"| master
+    backend -->|"mail_egress"| smtp
+    backend -->|"mail_egress"| imap
+
+    classDef public fill:#ffe3e3,stroke:#b42318,color:#5c0b06
+    classDef security fill:#fff4d6,stroke:#946200,color:#3d2a00
+    classDef app fill:#e8f1ff,stroke:#2457a6,color:#102a43
+    classDef state fill:#e7f7ed,stroke:#207a3c,color:#133d22
+    class browser,smtp,imap public
+    class nips,waf security
+    class frontend,backend,keycloak,s3,filer,master app
+    class database,volume state

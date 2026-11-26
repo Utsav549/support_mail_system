@@ -1,0 +1,32 @@
+sequenceDiagram
+    autonumber
+    actor Browser
+    participant NIPS as nips: Suricata/NFQUEUE
+    participant WAF as waf: ModSecurity/Nginx
+    participant UI as frontend: Caddy
+    participant API as mailserver: Spring Boot
+    participant KC as keycloak
+
+    alt HTTP request to localhost:8081
+        Browser->>NIPS: HTTP :8081
+        NIPS->>NIPS: DNAT and inline NFQUEUE verdict
+        NIPS->>WAF: Accepted HTTP on 8080
+        WAF-->>Browser: 301 to https://localhost:8443
+    else HTTPS request to localhost:8443
+        Browser->>NIPS: TLS :8443
+        NIPS->>NIPS: Inline network verdict (payload remains encrypted)
+        NIPS->>WAF: Accepted TLS on 8443
+        WAF->>WAF: TLS termination and OWASP CRS inspection
+        alt Path starts with /api/
+            WAF->>API: Preserve URI and proxy over app_backend
+            API-->>WAF: API response
+        else Path starts with /realms, /resources, or /admin
+            WAF->>KC: Preserve URI and proxy over keycloak_net
+            KC-->>WAF: Identity response
+        else Application or client-side route
+            WAF->>UI: Proxy over frontend_proxy
+            UI-->>WAF: Static asset or index.html SPA fallback
+        end
+        WAF-->>NIPS: Encrypted response
+        NIPS-->>Browser: Forwarded response
+    end

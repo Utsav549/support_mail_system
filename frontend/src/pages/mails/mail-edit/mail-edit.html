@@ -1,0 +1,11 @@
+<p-toast />
+@if (isLoading()) {
+  <div class="flex min-h-64 items-center justify-center text-gray-500">Loading mail...</div>
+} @else if (mail()) {
+  <app-mail-form [mailData]="mail()" [title]="'Edit mail'"></app-mail-form>
+} @else {
+  <div class="flex min-h-64 flex-col items-center justify-center gap-2 text-center text-gray-500">
+    <h2 class="text-xl font-semibold text-gray-700">Mail cannot be edited</h2>
+    <p>{{ errorMessage() }}</p>
+  </div>
+}

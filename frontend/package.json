@@ -1,0 +1,62 @@
+{
+  "name": "frontend",
+  "version": "0.0.0",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "lint": "ng lint",
+    "watch": "ng build --watch --configuration development",
+    "test": "node scripts/run-tests.mjs"
+  },
+  "prettier": {
+    "printWidth": 100,
+    "singleQuote": true,
+    "overrides": [
+      {
+        "files": "*.html",
+        "options": {
+          "parser": "angular"
+        }
+      }
+    ]
+  },
+  "private": true,
+  "packageManager": "npm@11.19.0",
+  "dependencies": {
+    "@angular/common": "21.2.19",
+    "@angular/compiler": "21.2.19",
+    "@angular/core": "21.2.19",
+    "@angular/forms": "21.2.19",
+    "@angular/platform-browser": "21.2.19",
+    "@angular/router": "21.2.19",
+    "@primeuix/themes": "2.0.3",
+    "@tailwindcss/postcss": "4.3.3",
+    "angular-auth-oidc-client": "21.0.3",
+    "postcss": "8.5.26",
+    "primeicons": "7.0.0",
+    "primeng": "21.1.9",
+    "rxjs": "7.8.2",
+    "tailwindcss": "4.3.3",
+    "tailwindcss-primeui": "0.6.1",
+    "tslib": "2.8.1"
+  },
+  "devDependencies": {
+    "@angular/build": "21.2.20",
+    "@angular/cli": "21.2.20",
+    "@angular/compiler-cli": "21.2.19",
+    "@eslint/js": "9.39.5",
+    "angular-eslint": "21.4.0",
+    "eslint": "9.39.5",
+    "jsdom": "27.4.0",
+    "ng-openapi": "0.2.21",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.67.0",
+    "vitest": "4.1.10"
+  },
+  "overrides": {
+    "@angular/build": {
+      "undici": "7.29.0"
+    }
+  }
+}

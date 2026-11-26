@@ -1,0 +1,43 @@
+@startuml
+!includeurl https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_TOP_DOWN()
+title Secure Mail System — C4 Level 2: Container Diagram
+
+Person(registeredUser, "Registered application user", "Uses the browser application.")
+System_Ext(mailProvider, "THM / External Mail Provider", "Configured SMTP service and IMAP mailbox.")
+
+System_Boundary(mailSystem, "Secure Mail System / Docker Compose Deployment") {
+    Container(nips, "nips", "Suricata 7, iptables, NFQUEUE", "Public security edge and the only host-published entry point.")
+    Container(waf, "waf", "Nginx, ModSecurity, OWASP CRS", "Terminates TLS, inspects HTTP, and routes accepted requests by path.")
+
+    Container(frontend, "frontend", "Angular, Caddy", "Serves the SPA and static assets on internal port 8080; it does not proxy API traffic.")
+    Container(backend, "mailserver", "Kotlin, Spring Boot", "JWT-protected REST API, mail workflows, SMTP/IMAP integration, and attachment orchestration.")
+    Container(keycloak, "keycloak", "Keycloak 26.3.3", "OpenID Connect login/logout, tokens, and signing keys.")
+
+    ContainerDb(database, "database", "PostgreSQL 18", "Stores users, contacts, mails, MailRecords, and attachment metadata.")
+    Container(s3, "seaweed-s3", "SeaweedFS 4.29 S3 gateway", "Exposes the internal S3-compatible API used by the backend.")
+    Container(filer, "seaweed-filer", "SeaweedFS 4.29", "Provides the filer layer used by the S3 gateway.")
+    Container(master, "seaweed-master", "SeaweedFS 4.29", "Coordinates SeaweedFS volume locations.")
+    ContainerDb(volume, "seaweed-volume", "SeaweedFS 4.29", "Stores attachment object data.")
+}
+
+Rel_D(registeredUser, nips, "Uses application", "HTTPS 8443 / HTTP 8081")
+Rel_D(nips, waf, "Inspects and forwards accepted traffic", "HTTP/TLS over nips_waf_transit")
+
+Rel_D(waf, frontend, "Routes SPA/static requests", "HTTP 8080 over frontend_proxy")
+Rel_D(waf, backend, "Routes /api/* requests", "HTTP 8080 over app_backend")
+Rel_D(waf, keycloak, "Routes OIDC/login resources", "HTTP 8080 over keycloak_net")
+
+Rel_R(backend, keycloak, "Validates JWT issuer/signing keys", "OIDC/JWK over keycloak_net")
+Rel_D(backend, database, "Reads/writes application data", "JDBC over database_net")
+Rel_D(backend, s3, "Stores/retrieves attachment objects", "S3 API over storage_api")
+Rel_R(backend, mailProvider, "SMTP send / IMAP polling", "Configured TLS over mail_egress")
+
+Rel_D(s3, filer, "SeaweedFS filer access", "Filer API over storage_net")
+Rel_D(filer, master, "Volume coordination", "SeaweedFS protocol over storage_net")
+Rel_D(filer, volume, "Stores/retrieves object data", "SeaweedFS protocol over storage_net")
+Rel_L(volume, master, "Volume registration", "SeaweedFS protocol over storage_net")
+
+SHOW_LEGEND()
+@enduml

@@ -1,0 +1,70 @@
+@startuml
+!includeurl https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_TOP_DOWN()
+skinparam linetype ortho
+skinparam nodesep 60
+skinparam ranksep 75
+title Secure Mail System — C4 Level 3: Spring Boot Backend Components
+
+Container(waf, "ModSecurity WAF (waf)", "Nginx, ModSecurity, OWASP CRS", "Routes accepted /api requests directly to the backend.")
+Container(keycloak, "Keycloak", "OpenID Connect provider", "Authentication authority; issues JWTs and publishes signing keys.")
+ContainerDb(database, "PostgreSQL (database)", "PostgreSQL 18", "Application records and attachment metadata.")
+Container(storage, "SeaweedFS S3 (seaweed-s3)", "S3-compatible gateway", "Stores attachment object bytes.")
+System_Ext(mailProvider, "THM / External Mail Provider", "Configured SMTP service and IMAP mailbox.")
+
+Container_Boundary(backend, "Spring Boot Backend (mailserver)") {
+    Component(security, "Security / Keycloak JWT Converter", "Spring Security OAuth2 Resource Server", "Authenticates bearer JWTs, resolves or provisions the local user by normalized Keycloak email, and ensures missing historical shared Inbox MailRecords.")
+    Component(controllers, "REST Controllers", "Spring MVC", "MailController, UserController, IMAPController, AttachmentController, StorageController, and ExternalContactController. UserController keeps identity email immutable; /api/images permits allowed image MIME types only.")
+    Component(openapi, "OpenAPI / SpringDoc Configuration", "SpringDoc", "Generates OpenAPI/Swagger documentation with Bearer JWT security documentation.")
+
+    Component(mailService, "MailService", "Kotlin service", "Creates, updates, drafts, and sends mail; handles recipients, ticket subjects, and attachment orchestration.")
+    Component(userService, "UserService", "Kotlin service", "Handles local application users and profile persistence.")
+    Component(recordService, "MailRecordService", "Kotlin service", "Manages To/CC/BCC MailRecords, read/visibility relationships, and missing shared support access. Qualifying predicate: SENT AND (externalMessageId != null OR sender.internalUser == false).")
+    Component(attachmentAccess, "AttachmentAccessService", "Kotlin service", "Attachment authorization boundary based on sender ownership or legitimate MailRecord access.")
+    Component(externalContactService, "ExternalContactService", "Kotlin service", "Resolves and lists external mail contacts.")
+    Component(imapService, "IMAPService", "Jakarta Mail, Spring scheduling", "Retrieves new/unseen incoming mail, deduplicates by Message-ID, imports attachments, and creates shared recipient access.")
+    Component(smtpService, "SMTPService", "Jakarta Mail", "Builds MIME messages, loads stored attachments, and sends only outgoing external-recipient mail.")
+
+    Component(fileStorageService, "FileStorageService", "Kotlin service", "Validates multipart uploads before S3 storage: image/jpeg, image/png, image/gif, image/webp, or application/pdf; maximum 1,000,000 bytes per file. Orchestrates object lifecycle.")
+    Component(fileStorageRepository, "FileStorageRepository", "AWS SDK for S3", "Generates safe object keys and performs bucket, put, get, and delete operations.")
+    Component(repositories, "Spring Data Repositories", "Spring Data JPA", "MailRepository, UserRepository, InternalUserRepository, MailRecordRepository, AttachmentRepository, and ExternalContactRepository.")
+}
+
+Rel_D(waf, security, "/api requests with Bearer JWT", "HTTP 8080")
+Rel_R(security, keycloak, "Validates JWT issuer/signing keys", "OIDC/JWK")
+Rel_D(security, userService, "Resolve/provision user")
+Rel_D(security, recordService, "Backfill missing shared access")
+Rel_D(security, controllers, "Authorize; supply local-user principal")
+Rel_R(openapi, controllers, "Document REST API")
+
+Rel_D(controllers, mailService, "Uses")
+Rel_D(controllers, userService, "Uses")
+Rel_D(controllers, recordService, "Uses")
+Rel_D(controllers, imapService, "Uses")
+Rel_D(controllers, attachmentAccess, "Authorize attachment access")
+Rel_D(controllers, externalContactService, "Uses")
+
+Rel_D(mailService, smtpService, "Send external mail")
+Rel_D(mailService, recordService, "Recipient records")
+Rel_D(mailService, fileStorageService, "Attachments")
+Rel_D(mailService, repositories, "Mail persistence")
+
+Rel_D(attachmentAccess, recordService, "MailRecord authorization")
+Rel_D(attachmentAccess, repositories, "Attachment metadata")
+Rel_D(attachmentAccess, fileStorageService, "Authorized object load")
+
+Rel_D(imapService, recordService, "Shared Inbox records")
+
+Rel_R(smtpService, mailProvider, "Send outgoing external email", "SMTP with configured TLS")
+Rel_R(imapService, mailProvider, "Retrieve new/unseen incoming email", "IMAP with configured TLS")
+
+Rel_D(userService, repositories, "Persist local users")
+Rel_D(recordService, repositories, "Persist MailRecords")
+Rel_D(externalContactService, repositories, "Persist external contacts")
+Rel_D(fileStorageService, fileStorageRepository, "Delegate S3 operations")
+Rel_D(fileStorageRepository, storage, "Store/retrieve objects", "S3 API")
+Rel_D(repositories, database, "Read/write application data", "JDBC")
+
+SHOW_LEGEND()
+@enduml

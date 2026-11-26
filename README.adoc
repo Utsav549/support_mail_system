@@ -1,0 +1,1262 @@
+= Mail System
+:toc:
+:toclevels: 3
+:sectnums:
+:icons: font
+:source-highlighter: highlight.js
+
+== Overview
+
+Mail System is a containerized web-mail application for the THM Practical Web Technologies coursework. An Angular single-page application is served by Caddy and communicates with a Kotlin/Spring Boot REST API backed by PostgreSQL; Keycloak provides OpenID Connect authentication, SeaweedFS stores attachment bytes through an S3-compatible gateway, Jakarta Mail integrates an external SMTP/IMAP mailbox, SpringDoc exposes OpenAPI and Swagger UI, and all public traffic enters through an inline Suricata NIPS followed by a ModSecurity/OWASP Core Rule Set WAF. Docker Compose defines the complete local deployment, its isolated networks, and its persistent volumes.
+
+== Features
+
+=== Authentication and Identity
+
+* Login and logout are delegated to the `mail-system` Keycloak realm.
+* The Angular client uses OpenID Connect Authorization Code Flow with S256 PKCE.
+* The backend is an OAuth 2.0 resource server and validates Keycloak JWT access tokens.
+* API requests under `/api` receive an `Authorization: Bearer ...` header from the Angular interceptor.
+* A local application profile is resolved case-insensitively by the token's email or created from its email, given-name, and family-name claims; the backend stores no passwords.
+* Keycloak owns the authenticated identity email. The caller can update first and last name through the local profile endpoint, but a different email is rejected and the stored identity email is preserved.
+* Resolving any authenticated internal user also creates only missing access records for qualifying historical shared incoming/support mail.
+* Authenticated users can list internal recipient profiles. API endpoints also support reading profiles and updating or deleting only the caller's own local profile.
+* Keycloak users and manual Admin Console changes persist in the `keycloak_data` volume.
+* Provisioning is request-driven from JWT claims; there is no Keycloak Admin API synchronization or deleted/disabled-user lifecycle synchronization.
+
+=== Mail Management
+
+* Inbox, sent-mail, draft, compose, edit, and detail views.
+* Draft creation, draft update, draft deletion, sending an existing draft, and direct create-and-send.
+* To, CC, BCC, and Reply-To recipient records.
+* At least one To, CC, or BCC recipient is required by both frontend and backend validation.
+* Subjects and bodies are limited to 1,000 and 500 characters respectively by both the current UI and backend request validation.
+* Replies to incoming external/support mail reuse an existing `[PWT-XXXXXX]` tracking code when present; otherwise the backend generates a random code and prepends it to the reply subject. Unrelated outgoing mail is not automatically ticketed.
+* Draft and send workflows use `DRAFT` and `SENT`. If SMTP submission fails, the backend persists the mail as a recoverable `DRAFT` and returns an error; the current send flow does not set `ERROR`.
+* Opening a received message marks its recipient record as read. There is no operation to mark it unread again.
+* BCC recipients are returned only to the sender or the respective BCC recipient.
+
+=== Internal and External Communication
+
+* Internal recipients are application users whose local profile has `internalUser=true`.
+* External senders discovered through IMAP are stored as reusable external contacts, except malformed addresses and system senders such as `mailer-daemon` and `postmaster`.
+* Internal-only sends use PostgreSQL MailRecords and do not call SMTP. External-only and mixed sends submit one authenticated SMTP message containing only the external To, CC, and BCC records.
+* Successful sends are stored as `SENT`; immediate SMTP failures return an error and leave the mail recoverable as `DRAFT`.
+* Internal recipients see sent messages through PostgreSQL recipient records in the application inbox, independently of whether external recipients also required SMTP.
+* A scheduled importer polls the configured IMAP inbox at the configured interval; a protected API endpoint can also trigger an import manually.
+* The importer selects unread messages received on or after the configured import date, stores them for all internal users except the sender, and marks the source messages seen.
+* Duplicate imports are prevented by the external `Message-ID` when that header is present.
+* On every authenticated profile resolution, the backend adds only missing unread `TO` MailRecords for historical mail satisfying `status == SENT AND (externalMessageId != null OR sender.internalUser == false)`. Drafts and private internal sent mail do not qualify.
+* Provider-generated delivery-status messages may be imported like other incoming messages. The application does not generate its own bounce messages.
+
+=== Attachments
+
+* Multipart upload during draft creation, draft update, or direct send.
+* PostgreSQL metadata for filename, size, MIME type, object key, and mail ownership.
+* Attachment bytes stored through the SeaweedFS S3 gateway.
+* Import and storage of IMAP message attachments, including inline MIME parts that have filenames.
+* Authenticated image preview and browser download.
+* The download endpoint authorizes the mail sender or a recorded recipient before returning bytes.
+* Before S3 persistence, the backend enforces a maximum of 1,000,000 bytes per browser/API multipart file and the concrete MIME allowlist `image/jpeg`, `image/png`, `image/gif`, `image/webp`, and `application/pdf`.
+* `/api/images/{filename}` returns inline content only for the four allowed image MIME types. Authorized PDFs remain available through `/api/attachments/{path}/download`.
+
+=== API and Development
+
+* Spring MVC REST API with validation and structured error responses.
+* OpenAPI 3.1 JSON generated by SpringDoc and an interactive Swagger UI.
+* Global OpenAPI bearer/JWT security declaration.
+* Generated Angular OpenAPI client sources and provider registration are present under `frontend/src/app/openapi/`; current screens use the handwritten `MailsService` for their requests.
+* Backend tests cover application startup, multipart OpenAPI metadata, external contacts, sender classification, read state, identity consistency, shared-inbox provisioning, attachment validation, and attachment authorization.
+* Angular ESLint, Kotlin ktlint, backend tests, and production builds are exposed through the Gradle wrapper.
+* The current verified automated suites pass 84/84 backend tests and 34/34 frontend tests across 17 frontend spec files.
+
+=== Infrastructure and Security
+
+* Ten-service Docker Compose deployment with purpose-specific networks.
+* Local HTTPS with TLS 1.2/1.3 and a self-signed certificate.
+* Inline Suricata 7 NIPS using iptables, NFQUEUE 1, and fail-closed forwarding.
+* ModSecurity WAF using OWASP Core Rule Set with blocking enabled.
+* Explicit WAF allowlists for the application's methods and request content types, including PUT, multipart form data, JSON, and text/plain. Binary attachments remain parts of an allowed multipart request.
+* WAF access logging records the method and URI path without query-string values, while ModSecurity still inspects the complete unmodified request including query parameters.
+* Backend CORS uses configured exact allowed origins and bearer-token headers without credentialed cross-origin requests; it does not use a wildcard origin.
+* Persistent named volumes for PostgreSQL, Keycloak, SeaweedFS, and Suricata logs.
+* Capability dropping, `no-new-privileges`, read-only filesystems, non-root backend execution, read-only configuration mounts, and restricted `tmpfs` locations where supported.
+
+== Quick Start
+
+The following sequence is intended for an evaluator starting from a clean clone or extracted source archive.
+
+. Clone or extract the project and open a terminal in the directory containing `docker-compose.yml`.
+. Copy the safe examples to the ignored local configuration files.
+. Replace every `CHANGE_ME` value, including `KC_BOOTSTRAP_ADMIN_PASSWORD`; set `KC_BOOTSTRAP_ADMIN_USERNAME` and keep the S3 keys in `.env` and `seaweedfs/s3.json` matching.
+. If `proxy/cert/proxy.key` is absent, generate a local self-signed certificate and private key. OpenSSL is needed only for this step.
+. Run the root Gradle start task. It validates Compose, builds both production artifacts, builds the custom images, starts the complete stack, and waits for the services to be running or healthy.
+
+.PowerShell
+[source,powershell]
+----
+Copy-Item .env.example .env
+Copy-Item seaweedfs/s3.example.json seaweedfs/s3.json
+
+if (-not (Test-Path -LiteralPath proxy/cert/proxy.key)) {
+    openssl req -x509 -nodes -newkey rsa:4096 -sha256 -days 365 -keyout proxy/cert/proxy.key -out proxy/cert/proxy.crt -config proxy/cert/proxy.conf
+}
+
+.\gradlew.bat start
+docker compose ps
+----
+
+.Bash
+[source,bash]
+----
+cp .env.example .env
+cp seaweedfs/s3.example.json seaweedfs/s3.json
+
+if [ ! -f proxy/cert/proxy.key ]; then
+  openssl req -x509 -nodes -newkey rsa:4096 -sha256 -days 365 \
+    -keyout proxy/cert/proxy.key \
+    -out proxy/cert/proxy.crt \
+    -config proxy/cert/proxy.conf
+fi
+
+./gradlew start
+docker compose ps
+----
+
+Open `https://localhost:8443/` after the containers have initialized. A browser warning is expected for the local self-signed certificate.
+
+== System Architecture
+
+=== High-Level Architecture
+
+Only the NIPS publishes host ports. Traffic that Suricata accepts is forwarded to the WAF; the WAF terminates HTTPS, applies application-layer rules, and routes the request to exactly one internal service.
+
+[source,text]
+----
+Browser
+  -> nips: Suricata + iptables + NFQUEUE       public 8081 / 8443
+  -> waf: Nginx + ModSecurity + OWASP CRS      internal 8080 / 8443
+       -> frontend: Caddy + Angular             / and SPA routes
+       -> mailserver: Spring Boot               /api/*
+       -> keycloak                              /realms, /resources, /admin
+
+mailserver
+  -> database: PostgreSQL
+  -> keycloak: JWK endpoint
+  -> seaweed-s3 -> filer -> master/volume
+  -> external SMTP and IMAP providers through mail_egress
+----
+
+Suricata makes network-layer accept/drop decisions before TLS termination. HTTPS application payloads remain encrypted at that point. ModSecurity inspects HTTP after the WAF decrypts it; the NIPS and WAF therefore provide different, complementary controls.
+
+=== C4 Level 1 – System Context
+
+image::docs/architecture/rendered/c4-context.svg[C4 Level 1 – System Context,align=center,width=100%]
+
+link:docs/architecture/c4-context.puml[View editable PlantUML source]
+
+=== C4 Level 2 – Container Diagram
+
+image::docs/architecture/rendered/c4-container.svg[C4 Level 2 – Container Diagram,align=center,width=100%]
+
+link:docs/architecture/c4-container.puml[View editable PlantUML source]
+
+=== C4 Level 3 – Backend Component Diagram
+
+image::docs/architecture/rendered/c4-component-backend.svg[C4 Level 3 – Backend Component Diagram,align=center,width=100%]
+
+link:docs/architecture/c4-component-backend.puml[View editable PlantUML source]
+
+The canonical diagram index and regeneration instructions are in link:docs/architecture/README.adoc[Architecture Diagrams].
+
+=== Container Architecture
+
+[cols="1,1,3,2",options="header"]
+|===
+|Service |Technology |Responsibility |Public/Internal
+
+|`nips`
+|Suricata 7, iptables, NFQUEUE
+|Receives public traffic, applies inline verdicts, DNATs accepted traffic to the WAF, and persists alert/drop logs.
+|Publishes host `8081 -> 8080` and `8443 -> 8443`; joins `nips_waf_transit`.
+
+|`waf`
+|Nginx, ModSecurity, OWASP CRS 4.25
+|HTTP redirect, TLS termination, WAF inspection, and routing to frontend, backend, and Keycloak.
+|Unpublished; listens internally on `8080` and `8443`.
+
+|`frontend`
+|Angular, Caddy 2
+|Serves compiled static files and returns `index.html` for Angular client-side routes.
+|Unpublished internal `8080` on `frontend_proxy`.
+
+|`mailserver`
+|Kotlin, Spring Boot
+|REST API, JWT validation, profiles, mail workflows, SMTP/IMAP integration, and attachment orchestration.
+|Unpublished internal `8080`; joins application, database, identity, storage API, and mail-egress networks.
+
+|`database`
+|PostgreSQL 18
+|Persists application users, external contacts, mails, recipient/read records, and attachment metadata.
+|Unpublished internal `5432` on `database_net`.
+
+|`keycloak`
+|Keycloak 26.3.3
+|OIDC login/logout, development realm import, user management, tokens, and signing keys.
+|Unpublished; project traffic uses internal HTTP `8080` on `keycloak_net`.
+
+|`seaweed-master`
+|SeaweedFS
+|Coordinates volume locations.
+|Unpublished internal `9333` on `storage_net`.
+
+|`seaweed-volume`
+|SeaweedFS
+|Stores attachment object data and registers with the master.
+|Unpublished on `storage_net`; its command uses the image's volume-server port defaults.
+
+|`seaweed-filer`
+|SeaweedFS
+|Provides the filer layer used by the S3 gateway.
+|Unpublished internal `8888` on `storage_net`.
+
+|`seaweed-s3`
+|SeaweedFS S3 gateway
+|Provides the S3-compatible endpoint used by the backend.
+|Unpublished internal `8333` on `storage_net` and `storage_api`; only the gateway bridges backend API traffic to the storage cluster.
+|===
+
+=== Frontend Architecture
+
+The Angular application is built in production mode to `frontend/dist/frontend/browser/`, then installed to `frontend/build/install/browser/` for the container build. Gradle downloads the configured Node.js 24.19.0 and npm 11.19.0 toolchain and uses `npm ci` with the checked-in lockfile. The frontend Dockerfile copies only that Gradle-generated browser artifact into `caddy:2.11.4-alpine`; Node.js, npm, source files, and `node_modules` are not present in the runtime image.
+
+Caddy listens on port 8080, serves `/usr/share/caddy`, and falls back to `index.html` for routes such as `/mails/drafts` and `/mails/{id}`. Browser API calls use the relative base `/api`, so the public origin remains the WAF. The OIDC authority is also derived from `window.location.origin`, keeping Keycloak on the same proxied HTTPS origin.
+
+An interceptor adds the current access token to `/api` requests. The checked-in generated OpenAPI client and provider are available under `frontend/src/app/openapi/`, but the current pages and components call a custom `MailsService`. Mail uploads use `FormData` with a JSON `data` part and one or more `attachments` parts; an empty octet-stream part is sent when no file was selected because the backend request part is required.
+
+=== Backend Architecture
+
+The backend uses Kotlin and Spring Boot with a conventional controller, service, and repository separation:
+
+* Spring MVC controllers expose users, external contacts, mail, IMAP, image-preview, and attachment-download routes.
+* Services implement draft/send workflows, read state, contact normalization, SMTP composition, IMAP import, and storage coordination.
+* Spring Data JPA repositories persist entities in PostgreSQL at Docker runtime.
+* Jakarta Mail sends MIME messages over SMTP and polls the external mailbox using the configured SMTP/IMAP TLS modes.
+* AWS SDK for Java v2 accesses SeaweedFS through its S3-compatible gateway.
+* Spring Security validates bearer JWTs and maps Keycloak claims to local profiles.
+* SpringDoc derives OpenAPI JSON and Swagger UI from the running implementation.
+
+The Docker image runs the generated application distribution as an unprivileged `app` user. `backend/build/install/backend/bin/` contains the launch scripts and `lib/` contains the runtime classpath.
+
+=== Authentication and Authorization
+
+. Angular's route guard starts an OIDC authorization request when no authenticated session exists.
+. The OIDC library creates the PKCE verifier and S256 challenge and redirects through the WAF to Keycloak.
+. Keycloak alone authenticates the user and redirects the browser back with an authorization code.
+. Angular exchanges the code and verifier for tokens through the proxied token endpoint.
+. Angular sends the access token as a bearer token on `/api` requests.
+. The WAF forwards the header unchanged to Spring Boot.
+. Spring Boot validates the public issuer `https://localhost:8443/realms/mail-system` and obtains signing keys from the internal Keycloak JWK endpoint.
+. The JWT converter requires an email claim, resolves the local profile case-insensitively or creates it, marks that profile internal, creates any missing qualifying shared-inbox MailRecords, and grants `ROLE_USER`.
+. Controllers additionally enforce application-specific ownership checks for operations such as editing mail and downloading attachments.
+
+Passwords and authenticated identity email are managed by Keycloak, not independently by the mail backend. The backend's `users` table contains the email projection, profile data, and an internal/external marker only. The local update endpoint permits first-name and last-name changes but rejects a different email using case-insensitive comparison. Keycloak data is persisted in `keycloak_data`; there is no Admin API user synchronization or automatic local deletion when a Keycloak identity is deleted.
+
+=== Mail Delivery Architecture
+
+==== Drafts
+
+[source,text]
+----
+Sender -> Angular -> Spring Boot
+       -> SeaweedFS for attachment bytes
+       -> PostgreSQL for DRAFT mail, metadata, and recipient records
+----
+
+Updating a draft replaces its stored attachment objects and recipient records. Sending an existing draft reuses the stored mail and attachments.
+
+==== Internal Mail
+
+[source,text]
+----
+Sender -> Angular -> Spring Boot -> PostgreSQL status/recipient records
+                                  -> internal recipient inbox when status is SENT
+----
+
+Internal-only mail is delivered through local recipient records without an SMTP call. Mixed or external-recipient mail submits only the external recipient records through SMTP; successful submission then makes the same mail visible to its internal recipients.
+
+==== External Outgoing Mail
+
+[source,text]
+----
+Sender -> Angular -> Spring Boot -> configured SMTP server
+                                  -> external recipient
+----
+
+The SMTP transport mode is environment-configurable. The supplied example defaults to authenticated implicit TLS on port 465; deployments can instead enable/require STARTTLS with the corresponding environment variables. The service sends text and stored attachments as a MIME multipart message. The configured From address is used when nonblank; otherwise the SMTP username is used.
+
+==== Incoming External Mail
+
+[source,text]
+----
+External sender -> configured mailbox -> IMAP with configured TLS -> Spring Boot importer
+                                                   -> PostgreSQL metadata/records
+                                                   -> SeaweedFS attachments
+                                                   -> every internal user's inbox
+----
+
+The scheduler delay is configured by `MAIL_IMAP_POLL_DELAY_MS` (ten seconds in the example). It selects unread messages received on or after `MAIL_IMAP_IMPORT_FROM`, uses `Message-ID` for duplicate prevention with an IMAP UID fallback, prefers nested plain-text content and falls back to sanitized HTML text, stores attachments, records eligible external senders as contacts, creates unread To records for all internal users except the sender, and marks the remote message seen only after successful local storage.
+
+==== Historical Shared-Inbox Access
+
+Whenever an authenticated Keycloak identity resolves to a local internal user, the backend queries only for qualifying shared incoming/support mails for which that user has no MailRecord. It creates unread `TO` records only for the missing rows and returns immediately when none are missing. The exact predicate is `status == SENT AND (externalMessageId != null OR sender.internalUser == false)`; drafts and private internal sent mail are excluded.
+
+==== Mixed Recipients, Sent Storage, and Delivery Failures
+
+Internal and external recipient IDs are combined by the frontend, deduplicated by normalized email, and stored as recipient records. Internal-only mail is completed locally without SMTP; for mixed mail, only external recipient records are passed to the SMTP service. A successful `Transport.send` changes the local mail to `SENT`; an immediate SMTP failure restores or keeps it as `DRAFT`, persists that recoverable state, and returns an error. Acceptance by the SMTP server is not proof of final delivery. A provider may later send a delivery-status notification to the configured mailbox, where the IMAP importer treats it as ordinary incoming mail. Senders named `mailer-daemon` and `postmaster` are intentionally excluded from the external-contact list.
+
+Addresses under `example.com` in the realm, seed data, or OpenAPI contact metadata are demonstrations. They do not represent a real deliverable mailbox and may be rejected or produce a provider bounce if used as SMTP recipients.
+
+=== Attachment Storage
+
+For browser/API multipart uploads, the backend validates the complete file list before any S3 write. Accepted bytes use generated UUID-based object keys, after which returned metadata is associated with the mail entity in PostgreSQL.
+
+* `seaweed-master` coordinates volume locations.
+* `seaweed-volume` stores object data in `seaweed_volume`.
+* `seaweed-filer` provides the filer namespace and persists its local data in `seaweed_filer`.
+* `seaweed-s3` translates S3-compatible requests to the filer layer using the identity in `seaweedfs/s3.json`.
+* The backend automatically attempts to create the configured bucket when it starts.
+
+Uploads travel from Angular to Spring Boot as multipart data and then to `seaweed-s3`. Downloads resolve attachment/mail metadata in PostgreSQL, verify that the authenticated user is the sender or a recipient, read the object through S3, and return the original media type and download filename.
+
+The UI offers images and PDFs up to 1,000,000 bytes per file. The multipart backend boundary independently enforces that size and permits only `image/jpeg`, `image/png`, `image/gif`, `image/webp`, and `application/pdf` before S3 persistence. Both `/api/images/{filename}` previews and `/api/attachments/{path}/download` enforce sender-or-recipient access. The image route additionally rejects any MIME type outside the four allowed image types; PDFs use the authorized download route.
+
+=== Security Architecture
+
+==== HTTPS and WAF
+
+The WAF reads `proxy/cert/proxy.crt` and `proxy/cert/proxy.key` through Compose secrets, enables TLS 1.2/1.3, disables session tickets, and applies ModSecurity with OWASP CRS. Blocking paranoia is 1, the inbound anomaly threshold is 5, and the outbound threshold is 4. The configured application methods are GET, HEAD, POST, PUT, DELETE, and OPTIONS; allowed request content types include form data, XML, SOAP, JSON, and text/plain.
+
+The normal Nginx access log uses the request method plus `$uri`, not `$request_uri`, and removes query/fragment data from the logged referer. OIDC codes, state values, and token hints are therefore not persisted as normal access-log query strings. ModSecurity audit output is limited to parts `AHZ`. These logging settings do not alter routing, proxying, or inspection: ModSecurity still evaluates the complete original request, including query parameters.
+
+==== CORS
+
+The backend reads a comma-separated list of exact origins from `CORS_ALLOWED_ORIGINS` (defaulting to the public localhost HTTPS origin in Compose). It permits the configured API methods and `Authorization`, `Content-Type`, and `Accept` headers, with `allowCredentials=false`. Wildcard origins are not configured.
+
+==== Inline NIPS
+
+The NIPS installs narrowly scoped DNAT, MASQUERADE, and FORWARD rules for WAF ports 8080 and 8443. Both request and response forwarding enters NFQUEUE 1. Queue bypass is not enabled, so the path is fail-closed if Suricata cannot provide verdicts.
+
+The active local rules contain SYN-scan and ICMP-flood alerts plus deterministic coursework rules: `nips-test=1` alerts and continues, while `nips-block-test=1` drops an HTTP request. These are demonstrations rather than a maintained production signature set.
+
+==== Networks and Container Controls
+
+`frontend_proxy`, `app_backend`, `database_net`, `storage_net`, `storage_api`, and `keycloak_net` are internal Docker networks. `storage_net` is limited to the SeaweedFS cluster, while `storage_api` connects only the backend and S3 gateway. `nips_waf_transit` carries public-edge forwarding only between NIPS and WAF. `mail_egress` gives only the backend the non-internal network path required for external SMTP/IMAP access.
+
+The backend, frontend, SeaweedFS, and NIPS root filesystems are read-only with explicit writable volumes and `tmpfs` paths. The backend and frontend images use unprivileged users. All services drop the default Linux capability set; PostgreSQL adds back only the five capabilities required by its root initialization step, SeaweedFS adds `CHOWN`, `SETGID`, and `SETUID` so its entrypoint can repair volume ownership and drop to its unprivileged user, and Suricata adds only `DAC_OVERRIDE`, `NET_ADMIN`, and `NET_RAW` for inline inspection. All services use `no-new-privileges`.
+
+=== Persistence
+
+[cols="1,2,3",options="header"]
+|===
+|Volume |Used by |Stored data
+
+|`db_data`
+|`database`
+|PostgreSQL application tables and indexes.
+
+|`keycloak_data`
+|`keycloak`
+|Keycloak realm, users, identity data, sessions/configuration, and later management-console changes.
+
+|`seaweed_master`
+|`seaweed-master`
+|SeaweedFS master state.
+
+|`seaweed_volume`
+|`seaweed-volume`
+|Attachment object bytes.
+
+|`seaweed_filer`
+|`seaweed-filer`
+|Filer state and namespace data.
+
+|`nips_logs`
+|`nips`
+|Suricata `fast.log`, `eve.json`, and related runtime logs.
+|===
+
+WARNING: `docker compose down -v` removes persistent application data, including database, Keycloak and storage data. Use `docker compose down` when data must be preserved.
+
+On application startup, `DatabaseInitializer` loads `backend/src/main/resources/data.json`, creates missing example users, and creates the example mails and recipient records when the mail table is empty. The matching `demo` Keycloak account uses the email of one seeded profile. Initialization is transactional and idempotent: an ordinary restart does not reset existing data, while an initialization failure aborts backend startup instead of reporting a usable service without the required examples.
+
+== Technology Stack
+
+[cols="1,2,3",options="header"]
+|===
+|Area |Technology |Purpose
+
+|Frontend
+|Angular runtime/compiler 21.2.19, Angular CLI/build 21.2.20, TypeScript 5.9.3, PrimeNG 21.1.9, Tailwind CSS and Tailwind PostCSS 4.3.3, PostCSS 8.5.26
+|Web mail user interface and component styling.
+
+|Frontend authentication
+|`angular-auth-oidc-client` 21.0.3
+|OIDC code flow, PKCE, token lifecycle, login, and logout.
+
+|Static server
+|Caddy 2.11.4 Alpine image
+|Serves the Angular production build and SPA fallback.
+
+|Backend
+|Kotlin 2.4.10, Spring Boot 4.0.7, Java 21
+|REST API and application workflows.
+
+|Security
+|Spring Security OAuth 2.0 Resource Server
+|JWT validation and authenticated request handling.
+
+|Persistence
+|Spring Data JPA, PostgreSQL 18
+|Runtime relational storage.
+
+|Backend tests
+|JUnit 5, Spring test support, H2
+|Isolated automated tests with an in-memory PostgreSQL-compatibility mode.
+
+|Mail integration
+|Jakarta Mail 2.0.5
+|Authenticated SMTP/IMAP with configurable implicit TLS or STARTTLS.
+
+|Object storage client
+|AWS SDK for Java S3 2.51.4
+|S3-compatible attachment operations.
+
+|Object storage
+|SeaweedFS 4.29 master, volume, filer, and S3 gateway
+|Persistent attachment bytes and S3 access.
+
+|Identity
+|Keycloak 26.3.3
+|OIDC realm, users, login/logout, and tokens.
+
+|API documentation
+|SpringDoc OpenAPI 3.0.3
+|OpenAPI 3.1 JSON and Swagger UI.
+
+|WAF
+|OWASP ModSecurity CRS `4.25-nginx-lts`
+|TLS reverse proxy and application-layer request inspection.
+
+|NIPS
+|Suricata 7.0, iptables, NFQUEUE
+|Inline public-edge network verdicts and logs.
+
+|Build
+|Gradle wrapper 9.0.0; Node.js 24.19.0/npm 11.19.0 for Gradle frontend tasks
+|Reproducible lint, test, build, and distribution commands.
+
+|Deployment
+|Docker Compose
+|Services, images, secrets, networks, volumes, and runtime controls.
+|===
+
+Application dependencies are exact or BOM-managed in the Gradle builds and npm lockfile. Third-party container images use explicit releases or maintained major/minor tags; no third-party image uses `latest`. PostgreSQL intentionally uses its maintained major-version tag (`18`) so compatible patch updates remain available.
+
+== Repository Structure
+
+[source,text]
+----
+.
+├── backend/
+│   ├── src/main/kotlin/        REST API, services, repositories, security
+│   ├── src/main/resources/     Spring configuration and seed data
+│   ├── src/test/               backend automated tests
+│   ├── build.gradle.kts
+│   └── Dockerfile
+├── frontend/
+│   ├── src/                    Angular pages, components, auth, and clients
+│   ├── public/
+│   ├── angular.json
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── Caddyfile
+│   └── Dockerfile
+├── keycloak/                   imported development realm
+├── proxy/                      WAF proxy template and local TLS inputs
+├── seaweedfs/                  S3 identity example and ignored local config
+├── security/nips/              Suricata image, entrypoint, rules, and config
+├── docs/
+│   └── architecture/           C4/PlantUML sources and rendered SVG/PNG diagrams
+├── docker-compose.yml
+├── build.gradle.kts
+├── settings.gradle.kts
+├── gradlew
+├── gradlew.bat
+├── .env.example
+├── .gitignore
+├── README.adoc
+├── SECURITY.md
+└── LICENSE
+----
+
+[cols="1,3",options="header"]
+|===
+|Path |Purpose
+
+|`backend/`
+|Kotlin/Spring Boot application, runtime configuration, tests, Gradle build, and backend image definition.
+
+|`frontend/`
+|Angular application, checked-in npm lockfile, lint/build configuration, Caddy configuration, and frontend image definition.
+
+|`keycloak/`
+|The `mail-system` development realm imported on a fresh Keycloak data volume.
+
+|`proxy/`
+|Nginx routing template plus the localhost certificate configuration and local certificate files.
+
+|`seaweedfs/`
+|Safe S3 identity template and ignored local identity file consumed by Compose.
+
+|`security/nips/`
+|Custom Suricata 7 image, inline forwarding entrypoint, active local rules, and NFQUEUE configuration.
+
+|`docs/architecture/`
+|Maintainable C4 system-context, container, and backend-component sources plus rendered SVG/PNG diagrams embedded in the architecture AsciiDoc.
+
+|===
+
+== Requirements
+
+=== Runtime Requirements
+
+* Docker Desktop or Docker Engine with Docker Compose v2.
+* Host ports `8081/tcp` and `8443/tcp` available.
+* A local `.env` created from `.env.example`.
+* A local `seaweedfs/s3.json` whose credentials match `.env`.
+* `proxy/cert/proxy.crt` and the ignored `proxy/cert/proxy.key`; OpenSSL is required to regenerate them for a clean source archive.
+* Internet access to pull container images on the first build/start.
+* Network reachability and provider-approved credentials/app passwords for real SMTP and IMAP exchange.
+
+=== Development Requirements
+
+* JDK 21 for the Gradle build and backend toolchain.
+* The included Gradle wrapper; a global Gradle installation is not required.
+* Internet access for initial Gradle, Maven, Node/npm, and Docker dependencies.
+* Docker and Docker Compose for the complete integrated system.
+* Git only when cloning or version-controlling the project; an extracted archive can be built without Git.
+* No global Node.js/npm installation is required for Gradle frontend tasks because the Node Gradle plugin downloads the configured toolchain.
+* An IDE such as IntelliJ IDEA or Visual Studio Code is optional.
+
+== Configuration
+
+=== Environment Variables
+
+Copy `.env.example` to `.env`, then change all placeholder credentials. Docker Compose references exactly the variables below.
+
+[cols="2,1,3,2",options="header"]
+|===
+|Variable |Required |Purpose |Safe example
+
+|`DB_NAME`
+|Yes
+|PostgreSQL database name and JDBC URL database component.
+|`mail_system`
+
+|`DB_USER`
+|Yes
+|PostgreSQL application user.
+|`mail_user`
+
+|`DB_PASSWORD`
+|Yes
+|PostgreSQL application password.
+|`<long-random-password>`
+
+|`CORS_ALLOWED_ORIGINS`
+|Yes
+|Comma-separated exact browser origins allowed to call the backend directly.
+|`https://localhost:8443`
+
+|`KC_BOOTSTRAP_ADMIN_USERNAME`
+|Yes
+|Development Keycloak bootstrap administrator username supplied at container startup.
+|`admin`
+
+|`KC_BOOTSTRAP_ADMIN_PASSWORD`
+|Yes
+|Development Keycloak bootstrap administrator password; set a non-default local value and never commit it.
+|`<long-random-password>`
+
+|`MAIL_SMTP_HOST`
+|For outgoing mail
+|SMTP provider hostname.
+|`smtp.provider.invalid`
+
+|`MAIL_SMTP_PORT`
+|For outgoing mail
+|SMTP provider port.
+|`465`
+
+|`MAIL_SMTP_USERNAME`
+|For outgoing mail
+|SMTP account/login.
+|`mailbox@your-domain.invalid`
+
+|`MAIL_SMTP_PASSWORD`
+|For outgoing mail
+|SMTP password or provider app password.
+|`<smtp-app-password>`
+
+|`MAIL_SMTP_FROM`
+|For outgoing mail
+|From address; the username is the fallback when blank.
+|`mailbox@your-domain.invalid`
+
+|`MAIL_SMTP_AUTH`
+|For outgoing mail
+|Enables SMTP authentication.
+|`true`
+
+|`MAIL_SMTP_SSL_ENABLE`
+|For outgoing mail
+|Enables implicit SMTP TLS.
+|`true`
+
+|`MAIL_SMTP_STARTTLS_ENABLE`
+|For outgoing mail
+|Enables SMTP STARTTLS negotiation.
+|`false`
+
+|`MAIL_SMTP_STARTTLS_REQUIRED`
+|For outgoing mail
+|Rejects SMTP connections that cannot negotiate STARTTLS when enabled.
+|`false`
+
+|`MAIL_IMAP_HOST`
+|For incoming mail
+|IMAP provider hostname.
+|`imap.provider.invalid`
+
+|`MAIL_IMAP_PORT`
+|For incoming mail
+|IMAP provider port.
+|`993`
+
+|`MAIL_IMAP_USERNAME`
+|For incoming mail
+|Mailbox account/login.
+|`mailbox@your-domain.invalid`
+
+|`MAIL_IMAP_PASSWORD`
+|For incoming mail
+|IMAP password or provider app password.
+|`<imap-app-password>`
+
+|`MAIL_IMAP_PROTOCOL`
+|For incoming mail
+|Jakarta Mail store protocol: `imap` or `imaps`.
+|`imaps`
+
+|`MAIL_IMAP_SSL_ENABLE`
+|For incoming mail
+|Enables implicit TLS for the selected IMAP protocol.
+|`true`
+
+|`MAIL_IMAP_STARTTLS_ENABLE`
+|For incoming mail
+|Enables IMAP STARTTLS negotiation.
+|`false`
+
+|`MAIL_IMAP_STARTTLS_REQUIRED`
+|For incoming mail
+|Rejects IMAP connections that cannot negotiate STARTTLS when enabled.
+|`false`
+
+|`MAIL_IMAP_IMPORT_FROM`
+|For incoming mail
+|Earliest received date searched by the importer, in ISO `YYYY-MM-DD` format.
+|`2026-01-01`
+
+|`MAIL_IMAP_POLL_DELAY_MS`
+|For incoming mail
+|Delay in milliseconds between completed scheduled polls.
+|`10000`
+
+|`S3_ENDPOINT`
+|Yes
+|Backend endpoint for the internal SeaweedFS S3 gateway.
+|`http://seaweed-s3:8333`
+
+|`S3_ACCESS_KEY`
+|Yes
+|Local S3 identity access key; must match `seaweedfs/s3.json`.
+|`mail-system-local-access`
+
+|`S3_SECRET_KEY`
+|Yes
+|Local S3 identity secret; must match `seaweedfs/s3.json`.
+|`<matching-local-secret>`
+
+|`S3_BUCKET`
+|Yes
+|Attachment object bucket created/used by the backend.
+|`mail-attachments`
+
+|`S3_REGION`
+|Yes
+|AWS SDK region value for the S3-compatible client.
+|`us-east-1`
+|===
+
+Older local `.env` files may contain `APP_*`, `DB_URL`, `DB_DRIVER`, `DB_DDL_AUTO`, or `FILE_UPLOAD_DIR` keys. The current Compose file does not read those keys; they are intentionally absent from `.env.example`.
+
+=== Keycloak Configuration
+
+Compose starts Keycloak with `start-dev --import-realm --proxy-headers=xforwarded` and mounts `keycloak/mail-system-realm.json` read-only. The realm is `mail-system`, and its public browser client is `mail-frontend` with S256 PKCE, HTTPS redirect/origin settings, and direct-access/implicit flows disabled.
+
+The bootstrap administrator and imported demo account are development-only. The verified demo username is `demo`; its password is intentionally not reproduced in this documentation. Compose requires non-empty `KC_BOOTSTRAP_ADMIN_USERNAME` and `KC_BOOTSTRAP_ADMIN_PASSWORD` values from the ignored local `.env`; no bootstrap password is embedded in `docker-compose.yml`. Replace or rotate these local values before any shared deployment.
+
+The imported demo user's email matches a seeded application profile. A manually created Keycloak user must have an email claim; on each authenticated API request, the backend resolves the local profile case-insensitively by email or creates it when absent, promotes it to an internal profile when necessary, and ensures missing qualifying historical shared-mail records. Existing profile names are changed only through the profile update endpoint, and that endpoint cannot replace the Keycloak-owned identity email with a different value.
+
+This request-driven projection is not Keycloak lifecycle synchronization. The application does not use the Keycloak Admin API, track disabled/deleted identities, or automatically remove a local user when its Keycloak identity is removed. A later authenticated identity with the same email reuses the existing local profile.
+
+Realm JSON is initial configuration for a fresh Keycloak data directory. When the realm already exists in `keycloak_data`, later Admin Console users and settings remain authoritative and persist across ordinary container recreation. Editing the JSON is not a migration mechanism for an existing realm. Removing the volume removes those later changes.
+
+=== SMTP and IMAP Configuration
+
+SMTP host, port, authentication, implicit TLS, STARTTLS enablement, and STARTTLS-required mode are configured through `.env`. The safe example uses authenticated implicit TLS on port 465. Use a provider-compatible combination, a permitted From address, and an app password when required.
+
+IMAP protocol, port, implicit TLS, and STARTTLS settings are also configurable; the safe example uses IMAPS on port 993. The importer requires an ISO import date, reads only `INBOX`, selects unread messages, and marks successfully handled messages seen. Provider-specific mailbox permissions, multifactor-authentication app passwords, rate limits, and outbound network policies still apply.
+
+The seed and realm include demonstration addresses under `example.com`. That reserved documentation domain cannot receive real external mail. Replace demonstration recipients with real provider-approved addresses when testing SMTP/IMAP delivery.
+
+=== TLS Certificate
+
+The WAF terminates HTTPS with the local files below:
+
+[source,text]
+----
+proxy/cert/proxy.crt
+proxy/cert/proxy.key
+----
+
+The certificate configuration covers `localhost`, `127.0.0.1`, and `::1`. Because it is self-signed, browsers display a trust warning. For local command-line testing only, `curl.exe -k` on Windows or `curl -k` on Bash skips certificate validation. Do not use that option as a production workaround.
+
+The private key is ignored and must not be submitted. Generate a replacement key/certificate pair with `proxy/cert/proxy.conf` as shown in Quick Start. Production deployments require a trusted certificate, protected key handling, and a production reverse-proxy/Keycloak configuration.
+
+== Building the Project
+
+Run commands from the repository root.
+
+=== Complete Production Build and Start
+
+The supported clean-clone workflow is one root Gradle command:
+
+.PowerShell
+[source,powershell]
+----
+.\gradlew.bat start
+----
+
+.Bash
+[source,bash]
+----
+./gradlew start
+----
+
+`start` depends on the root `installDist` and `composeConfig` tasks. It downloads the configured frontend toolchain when absent, compiles the Angular production application, creates the frontend and backend runtime distributions, validates `docker-compose.yml`, runs `docker compose up --detach --build --wait`, and fails if Compose cannot reach the running/healthy state within 180 seconds. It does not remove or reset named volumes.
+
+=== Validate Configuration
+
+[source,powershell]
+----
+docker compose config --quiet
+----
+
+This expands the local `.env`, validates Compose syntax, and returns no output on success. It does not start containers.
+
+=== Frontend Lint
+
+[source,powershell]
+----
+.\gradlew.bat :frontend:lint
+----
+
+This downloads the configured frontend toolchain when needed, installs locked npm dependencies, and runs Angular ESLint.
+
+=== Backend Style Check
+
+[source,powershell]
+----
+.\gradlew.bat :backend:ktlintCheck
+----
+
+=== Backend Tests
+
+[source,powershell]
+----
+.\gradlew.bat :backend:test
+----
+
+Tests use the H2 configuration under `backend/src/test/resources/application.properties`; they do not use the runtime PostgreSQL volume or real SMTP/IMAP/S3 services.
+
+=== Frontend Production Build
+
+[source,powershell]
+----
+.\gradlew.bat :frontend:build
+----
+
+The production browser artifact is written to:
+
+[source,text]
+----
+frontend/dist/frontend/browser/
+----
+
+The artifact consumed by the frontend Dockerfile is produced with:
+
+[source,powershell]
+----
+.\gradlew.bat :frontend:installDist
+----
+
+and written to `frontend/build/install/browser/`.
+
+=== Backend Distribution
+
+[source,powershell]
+----
+.\gradlew.bat :backend:installDist
+----
+
+The backend Dockerfile expects this distribution:
+
+[source,text]
+----
+backend/build/install/backend/
+├── bin/    launch scripts: backend and backend.bat
+└── lib/    application and runtime dependency JARs
+----
+
+=== Docker Images
+
+[source,powershell]
+----
+docker compose build
+----
+
+This builds `mail-backend`, `mail-frontend`, and the custom `nips` image. Run the root `installDist` task first when invoking Compose directly; the backend and frontend Dockerfiles both consume Gradle-generated distributions. `gradlew start` performs both steps automatically.
+
+== Running the System
+
+=== Normal Startup and Verification
+
+[source,powershell]
+----
+.\gradlew.bat start
+docker compose ps
+----
+
+The Gradle task waits for `waf` to become healthy and for all other services to be running. NIPS then resolves the WAF and installs its forwarding rules. Only the NIPS should show published host ports.
+
+[cols="2,3",options="header"]
+|===
+|Purpose |URL
+
+|HTTPS application
+|`https://localhost:8443/`
+
+|HTTP entry and redirect
+|`http://localhost:8081/`
+
+|Swagger UI
+|`https://localhost:8443/api/swagger-ui` (redirects to `/api/swagger-ui/index.html`)
+
+|OpenAPI JSON
+|`https://localhost:8443/api/v3/api-docs`
+
+|Keycloak realm metadata
+|`https://localhost:8443/realms/mail-system/.well-known/openid-configuration`
+
+|Keycloak Admin Console route
+|`https://localhost:8443/admin/`
+|===
+
+These routes were verified through the NIPS/WAF public path: HTTP returned `301`, the frontend and documentation endpoints returned successful responses, and a protected API request without a token returned `401`.
+
+=== Logs
+
+[source,powershell]
+----
+docker compose logs
+docker compose logs --tail 100 frontend mailserver keycloak waf nips
+----
+
+The WAF's normal access-log format records the request method and URI path without query-string values. This avoids persisting OIDC authorization codes, state values, and token hints in ordinary access logs; it does not remove query parameters from requests sent to ModSecurity or upstream services.
+
+Suricata alert/drop events are written to files in `nips_logs`, not to the container's standard output:
+
+[source,powershell]
+----
+docker compose exec nips tail -n 100 /var/log/suricata/fast.log
+----
+
+=== Stop and Restart
+
+[source,powershell]
+----
+docker compose down
+docker compose up -d
+----
+
+`docker compose down` removes containers and networks but preserves named volumes. A simple restart without recreation is also available:
+
+[source,powershell]
+----
+docker compose restart
+----
+
+Never add `-v` when data must be preserved.
+
+== Development Workflow
+
+=== Complete Development Stack
+
+Use `gradlew start` for the normal integrated development environment. This requires no IDE-generated files and exercises the same Gradle-built browser/backend artifacts used by the container images. The narrower workflows below avoid rebuilding unrelated services after a local source change.
+
+=== Backend-Only Change
+
+[source,powershell]
+----
+.\gradlew.bat :backend:ktlintCheck
+.\gradlew.bat :backend:test
+.\gradlew.bat :backend:installDist
+docker compose build mailserver
+docker compose up -d --no-deps --force-recreate mailserver
+docker compose logs --tail 100 mailserver
+----
+
+This leaves PostgreSQL, Keycloak, SeaweedFS, WAF, NIPS, and their volumes in place.
+
+=== Frontend-Only Change
+
+[source,powershell]
+----
+.\gradlew.bat :frontend:lint
+.\gradlew.bat :frontend:installDist
+docker compose build frontend
+docker compose up -d --no-deps --force-recreate frontend
+docker compose logs --tail 100 frontend
+----
+
+The Gradle task compiles and installs the production browser artifact; the runtime-only Caddy image copies that artifact without running Node.js or npm inside Docker.
+
+=== Configuration Change
+
+. Run `docker compose config --quiet` first.
+. Recreate only every service whose Compose environment, mount, command, or image changed.
+. Inspect that service's logs and then test through the public NIPS/WAF path.
+
+For example, after changing only backend environment configuration:
+
+[source,powershell]
+----
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate mailserver
+docker compose logs --tail 100 mailserver
+----
+
+=== Keycloak Change
+
+The realm JSON seeds a fresh realm only. Use the Keycloak Admin Console for users and settings in an existing `keycloak_data` volume, and record any change that must be reproducible in a fresh evaluation. Ordinary recreation preserves manual changes; `docker compose down -v` does not.
+
+=== WAF or NIPS Change
+
+After a WAF configuration change, recreate the WAF and then NIPS. NIPS resolves and stores the WAF container address when its entrypoint starts, so recreating only the WAF can leave stale forwarding rules.
+
+[source,powershell]
+----
+docker compose config --quiet
+docker compose up -d --no-deps --force-recreate waf
+docker compose up -d --no-deps --force-recreate nips
+docker compose exec waf nginx -t
+docker compose logs --tail 100 waf nips
+docker compose exec nips tail -n 100 /var/log/suricata/fast.log
+----
+
+After changing `security/nips/Dockerfile`, `entrypoint.sh`, `suricata.yaml`, or `local.rules`, rebuild before recreation:
+
+[source,powershell]
+----
+docker compose build nips
+docker compose run --rm --no-deps --entrypoint suricata nips -T -c /opt/suricata/suricata.yaml
+docker compose up -d --no-deps --force-recreate nips
+----
+
+Do not disable the WAF globally to work around one request, and do not add NFQUEUE queue bypass to conceal a NIPS startup failure.
+
+== API Documentation
+
+Swagger UI is public at `https://localhost:8443/api/swagger-ui`; the OpenAPI 3.1 JSON is public at `https://localhost:8443/api/v3/api-docs`. The specification declares a global `bearerAuth` HTTP scheme with JWT format.
+
+To execute a protected operation in Swagger, obtain a current development access token through the normal Keycloak login and use the Swagger *Authorize* control. Do not paste tokens into documentation, commits, screenshots, or issue reports. Access tokens expire; an expired or invalid token produces `401 Unauthorized` and must be replaced through a new/renewed login.
+
+The three mail create/update operations consume `multipart/form-data`:
+
+* `data` is JSON matching `MailRequest` and must have `Content-Type: application/json`.
+* `attachments` is an array of binary parts and is required by the current controller signature.
+* Browser clients must let `FormData` set the multipart boundary; do not manually set a boundary-less `Content-Type` header.
+
+The running OpenAPI document exposes these route groups: `/api/mails`, `/api/users`, `/api/contacts/external`, `/api/imap`, `/api/images`, and `/api/attachments`.
+
+== Main User Workflows
+
+=== Login
+
+. Open the HTTPS application.
+. Navigate to the login page or any protected `/mails` route.
+. Angular redirects through the WAF to Keycloak.
+. Enter the development realm account credentials on Keycloak's page.
+. Keycloak redirects back; Angular completes the PKCE code exchange and stores the authenticated client session.
+. The first API request maps the token claims to the local application profile.
+
+=== View Inbox
+
+. Choose *Inbox* in the side navigation.
+. Angular requests `GET /api/mails/incoming` with the bearer token.
+. The backend returns `SENT` messages having a non-Reply-To recipient record for the current local user.
+. Unread recipient records display the unread indicator.
+
+=== Create Draft
+
+. Open the compose page and enter subject/body.
+. Select at least one internal or previously imported external To/CC/BCC recipient; Reply-To alone does not satisfy validation.
+. Optionally select images or PDFs within the UI file limit.
+. Choose the save-draft action.
+. Angular uploads the multipart request; the backend stores attachment objects, the `DRAFT` mail, and recipient records.
+
+=== Update Draft
+
+. Open a draft and choose edit.
+. Change content, recipients, or attachments.
+. Submit the form.
+. The backend verifies sender ownership and rejects updates to `SENT` mail, replaces stored attachment objects and recipient records, and returns the updated draft.
+
+=== Send Internal Mail
+
+. Select an internal user and send directly or send an existing draft.
+. The backend stores the recipient MailRecord and does not call SMTP for an internal-only recipient set; an unrelated outgoing message is not automatically assigned a tracking code.
+. The mail becomes `SENT`, and its database recipient record makes it visible in that user's application inbox.
+
+=== Send External Mail
+
+. Select an external contact previously learned from IMAP.
+. Send the composed message.
+. The backend submits it through the configured SMTP provider with any attachments loaded from SeaweedFS.
+. Local status reflects immediate SMTP submission only; final provider delivery can still fail later.
+
+=== Send to Internal and External Recipients
+
+. Select recipients from both lists in any To/CC/BCC fields.
+. Angular deduplicates selected IDs by normalized email.
+. The backend records every recipient and sends a single MIME message containing only the external address records.
+. Internal recipients gain application-inbox visibility through their MailRecords; external recipients depend on SMTP/provider delivery.
+
+=== Receive External Mail through IMAP
+
+. An external sender sends to the configured mailbox.
+. The scheduler or `POST /api/imap/fetch` selects the unread message when it meets the import date.
+. The importer skips an already stored Message-ID, stores the message and attachments, records an eligible external contact, and creates unread inbox records for internal users.
+. The remote IMAP message is marked seen after processing.
+
+=== Upload and Download Attachments
+
+. Select attachments in the mail form; the UI allows images/PDFs up to 1,000,000 bytes each.
+. Angular posts multipart data to Spring Boot.
+. Spring Boot validates every file against the 1,000,000-byte limit and the allowlist `image/jpeg`, `image/png`, `image/gif`, `image/webp`, and `application/pdf` before storing bytes in SeaweedFS and metadata in PostgreSQL.
+. In mail details, allowed image previews use `/api/images/{filename}`; PDFs and other authorized downloads use `/api/attachments/{path}/download`.
+. The download endpoint returns `403` unless the authenticated user is the sender or a recipient.
+
+=== Mark Mail Read or Unread
+
+Opening a received mail calls `GET /api/mails/{mailId}`. After verifying sender/recipient access, the backend marks the current user's recipient record read. The UI then stops showing the unread indicator. The current implementation provides no action or endpoint to mark a message unread again.
+
+=== Logout
+
+. Choose logout in the side navigation.
+. Angular invokes the OIDC end-session flow through the proxied Keycloak route.
+. Keycloak ends the identity session and redirects to the configured application origin.
+
+== Testing
+
+=== Automated Backend Tests
+
+`backend/src/test/` contains Spring context/OpenAPI, MockMvc/controller, service, mapper, classification, read-state, and attachment-authorization tests. They run with JUnit 5 and H2 configured in PostgreSQL compatibility mode with `create-drop` schema handling.
+
+Current verified result: 84/84 backend tests pass.
+
+[source,powershell]
+----
+.\gradlew.bat :backend:test
+----
+
+H2 is a test/local fallback only. The Docker runtime always supplies a PostgreSQL JDBC URL to `mailserver`.
+
+=== Frontend Checks
+
+[source,powershell]
+----
+.\gradlew.bat :frontend:lint
+.\gradlew.bat :frontend:build
+.\gradlew.bat :frontend:test
+----
+
+The same 17 frontend spec files can be run directly with `npm test` from `frontend/`. On Windows, the test launcher automatically uses a temporary junction when the checkout path contains glob metacharacters such as parentheses; this avoids an Angular/Vitest absolute-path discovery issue without copying the project or changing test selection.
+
+Current verified result: 34/34 frontend tests pass across all 17 spec files.
+
+=== Infrastructure Checks
+
+[source,powershell]
+----
+docker compose config --quiet
+docker compose build
+docker compose up -d
+docker compose ps
+----
+
+=== Manual End-to-End Checks
+
+With safe local provider credentials, verify login/logout, inbox, draft create/edit/delete, existing-draft send, direct send, internal/external/mixed recipients, IMAP import, read-on-open state, image/PDF upload, preview, authorized download, a forbidden unrelated download, Swagger authorization, HTTP redirect, and NIPS/WAF logging. Do not claim external delivery success until the recipient and provider mailbox have been observed directly.
+
+No coverage percentage is claimed.
+
+== Troubleshooting
+
+=== Browser Warns about the Certificate
+
+*Symptom:* The browser reports that `https://localhost:8443` is not trusted.
+
+*Cause:* The coursework deployment uses a self-signed localhost certificate.
+
+*Solution:* Confirm that the certificate was generated from `proxy/cert/proxy.conf`, then accept/trust it only in the local development environment. Use a CA-issued certificate in production. `curl -k` is only a local diagnostic aid.
+
+=== Swagger Returns 401
+
+*Symptom:* Swagger UI opens, but executing a protected operation returns `401 Unauthorized`.
+
+*Cause:* The operation has no bearer access token, or the token is invalid for the `mail-system` issuer.
+
+*Solution:* Log in through the normal Keycloak flow, use Swagger's *Authorize* control with a current access token, and do not expose that token. The Swagger page and OpenAPI JSON themselves are intentionally public.
+
+=== Swagger Token Expired
+
+*Symptom:* An operation that worked earlier begins returning `401`.
+
+*Cause:* Keycloak access tokens are time-limited.
+
+*Solution:* Return to the application and renew/repeat login, then replace the in-memory Swagger authorization. Do not increase token lifetime merely to avoid refreshing during development.
+
+=== Multipart Request Rejected
+
+*Symptom:* Mail create/update/send returns a WAF error, `400`, or a missing-part error.
+
+*Cause:* The request is not valid multipart data, the `data` part is not `application/json`, the required `attachments` part is absent, or a client manually set `Content-Type` without a boundary.
+
+*Solution:* Send `multipart/form-data` with JSON `data` and binary `attachments` parts. Let the browser or HTTP library create the boundary. Inspect `docker compose logs --tail 100 waf mailserver` to identify which layer rejected it.
+
+=== WAF Blocks a Legitimate PUT Request
+
+*Symptom:* Updating a draft is rejected before reaching the backend.
+
+*Cause:* A local WAF override may have removed PUT from the method allowlist or another CRS rule may have reached the anomaly threshold. The checked-in Compose configuration includes PUT.
+
+*Solution:* Restore the specific `ALLOWED_METHODS` value, validate Compose, recreate WAF and then NIPS, and inspect the WAF audit/error output. Do not disable ModSecurity globally.
+
+=== WAF Blocks `text/plain`
+
+*Symptom:* A legitimate request containing a plain-text MIME part is blocked.
+
+*Cause:* A customized request-content-type allowlist may no longer include `text/plain`. The checked-in value includes it.
+
+*Solution:* Restore only the required content type, validate Compose, recreate WAF then NIPS, and retest. Do not add an unrestricted content-type rule or disable CRS.
+
+=== External Email Returns a Bounce
+
+*Symptom:* SMTP submission appears successful but a delivery-status message later arrives.
+
+*Cause:* The recipient is invalid, the provider rejects the From address, authentication/app-password policy is wrong, or a demonstration `example.com` address was used. SMTP acceptance is not final delivery.
+
+*Solution:* Use a real deliverable address and provider-approved From identity, verify implicit-TLS port 465 compatibility and app credentials, then inspect the provider's delivery-status details. Such a status mail may appear in the application after IMAP import.
+
+=== Keycloak User Disappears after Recreation
+
+*Symptom:* A manually added user is missing after the environment is recreated.
+
+*Cause:* `keycloak_data` was removed, a different Compose project name created a different volume, or the user existed only in another deployment. Ordinary container recreation does not remove the configured volume.
+
+*Solution:* Use the same project/volume, avoid `docker compose down -v`, and back up important identity data before destructive maintenance. The realm JSON is only the initial import.
+
+=== Suricata Logs Are Not Visible in `docker compose logs`
+
+*Symptom:* NIPS startup is visible, but alert/drop events are absent from standard container logs.
+
+*Cause:* `suricata.yaml` writes alerts to `fast.log` and `eve.json` in the `nips_logs` volume; console output is for Suricata process logging.
+
+*Solution:*
+
+[source,powershell]
+----
+docker compose exec nips tail -n 100 /var/log/suricata/fast.log
+----
+
+=== Frontend Bundle Warning
+
+*Symptom:* The production build reports an initial-bundle size warning.
+
+*Cause:* `angular.json` warns above 1.1 MB and fails above 1.2 MB; component styles warn above 4 kB and fail above 8 kB.
+
+*Solution:* Inspect the emitted bundle and dependency usage. Treat a warning as a review item; do not raise budgets or suppress the message without a justified frontend change.
+
+=== Backend Cannot Initialize Attachment Storage
+
+*Symptom:* `mailserver` fails or storage operations return errors while SeaweedFS containers appear to run.
+
+*Cause:* `.env` S3 keys differ from `seaweedfs/s3.json`, the endpoint/bucket/region is wrong, or the gateway was not ready.
+
+*Solution:* Recreate the local S3 config from `seaweedfs/s3.example.json`, set matching non-production keys in both files, retain `http://seaweed-s3:8333`, and inspect `mailserver`, `seaweed-s3`, and `seaweed-filer` logs.
+
+== Known Limitations
+
+* The deployment is a single-host local Docker Compose environment, not a production high-availability mail platform.
+* HTTPS uses a self-signed certificate, and Keycloak runs in `start-dev` with development bootstrap/demo credentials.
+* SeaweedFS has one master, volume server, filer, and S3 gateway, with no replicated production storage design.
+* Real SMTP/IMAP operation depends on an external provider, network access, app-password policy, rate limits, and mailbox permissions.
+* Demonstration addresses under `example.com` cannot be used for real delivery.
+* There is no mark-unread operation.
+* Multipart MIME type is client-supplied. The backend applies the documented strict allowlist and size limit but does not perform file-signature analysis, antivirus scanning, or malware classification.
+* Checked-in Suricata rules are deterministic coursework demonstrations, not a maintained production IDS/IPS ruleset; Suricata does not decrypt HTTPS before the WAF.
+* Generated Angular OpenAPI sources are present, but the current UI workflows use a handwritten HTTP service and no checked-in client-regeneration task.
+
+== Security Notes
+
+* Never commit or include `.env` in a submission archive.
+* Never publish access tokens, refresh tokens, SMTP/IMAP app passwords, database credentials, S3 credentials, Keycloak credentials, or TLS private keys.
+* Keep `seaweedfs/s3.json` and `proxy/cert/proxy.key` local and ignored; submit only their safe templates/configuration.
+* Replace every development/bootstrap/demo password before a shared or production deployment.
+* Use trusted TLS certificates and production Keycloak/database settings outside local coursework.
+* Do not globally disable WAF rules or weaken NFQUEUE fail-closed behavior to conceal an error; make the narrowest tested configuration correction.
+* Preserve and back up named volumes before maintenance. Never use `docker compose down -v` unless permanent data removal is explicitly intended.
+* Keep Gradle, npm, container images, Keycloak, PostgreSQL, WAF rules, and Suricata signatures reviewed and updated through separate tested changes.
+* See link:SECURITY.md[Security design and limitations] for the detailed security boundary.
+
+== License
+
+This project is distributed under the link:LICENSE[MIT License]. Third-party dependencies and container images retain their own licenses.
+
+== Authors
+
+* Utsav Bhattarai

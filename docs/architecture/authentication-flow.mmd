@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    actor User
+    participant Angular as Angular frontend
+    participant WAF as WAF reverse proxy
+    participant Keycloak
+    participant API as Spring Boot API
+
+    User->>Angular: Open a protected mail route
+    Angular->>Angular: Auth guard detects no session<br/>and creates PKCE verifier/challenge
+    Angular->>WAF: Authorization request with code challenge
+    WAF->>Keycloak: /realms/mail-system/.../auth
+    Keycloak->>User: Show Keycloak login
+    User->>Keycloak: Submit credentials to Keycloak only
+    Keycloak-->>Angular: Redirect with authorization code
+    Angular->>WAF: Exchange code + PKCE verifier
+    WAF->>Keycloak: Token endpoint request
+    Keycloak-->>Angular: ID/access tokens
+    Angular->>WAF: /api request with Bearer access token
+    WAF->>API: Forward request and Authorization header
+    API->>Keycloak: Retrieve signing keys over keycloak_net when needed
+    Keycloak-->>API: Realm JWK set
+    API->>API: Validate issuer/signature and map email claims<br/>to an application profile with ROLE_USER
+    API-->>Angular: Authorized response
+    Angular-->>User: Render mail data
+
+    Note over User,Keycloak: Passwords are stored and checked by Keycloak, not by the mail backend.

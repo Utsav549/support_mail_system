@@ -1,0 +1,28 @@
+%YAML 1.1
+---
+vars:
+  address-groups:
+    HOME_NET: "[172.16.0.0/12]"
+    EXTERNAL_NET: "!$HOME_NET"
+default-rule-path: /opt/suricata/rules
+rule-files:
+  - local.rules
+stream:
+  inline: yes
+nfq:
+  mode: accept
+  fail-open: no
+outputs:
+  - fast:
+      enabled: yes
+      filename: fast.log
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      types: [alert, anomaly, drop]
+logging:
+  default-log-level: notice
+  outputs:
+    - console:
+        enabled: yes
